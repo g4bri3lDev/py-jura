@@ -202,7 +202,9 @@ print(stats.product_counts[Product.ESPRESSO])
 | `.total_count`    | Total brews across all products                            |
 | `.product_counts` | `dict[Product, int]`; products with zero brews are omitted |
 
-`get_daily_stats()` returns the same structure for today's counts only.
+`get_daily_stats()` returns the same structure for today's counts only. Not every machine supports it: the tested E8 answers with its lifetime counts instead. To get daily counts there, compare two `get_stats()` results.
+
+A product request takes 10 to 20 seconds, because the machine fills in the counters step by step.
 
 ---
 
@@ -213,7 +215,7 @@ Reads maintenance counters and wear percentages.
 ```python
 maint = await machine.get_maintenance()
 print(maint.counters["cleaning"])    # times performed
-print(maint.percentages["decalc"])  # remaining capacity 0–100
+print(maint.percentages.get("decalc"))  # remaining capacity 0–100, missing if not reported
 ```
 
 | Field          | Description                                                                |

@@ -171,16 +171,13 @@ def build_stats_command(key: int, mode: StatMode) -> bytes:
 
     Wire format (before encoding):
       byte[0]    = key  (set by _encode_command)
-      byte[1]    = high byte of mode (always 0 for known modes)
-      byte[2]    = low byte of mode
-      byte[3]    = 0xFF  (force all products; per C++ reference)
-      byte[4]    = key   (set by override_key=True)
+      bytes[1:3] = mode, big-endian
+      bytes[3:5] = for product counters a mask with one bit per 4 product codes (all set
+                   here), otherwise 0x01 0x00 as sent by the J.O.E. app
     """
-    data = bytearray(5)
-    data[1] = (int(mode) & 0xFF00) >> 8
-    data[2] = int(mode) & 0x00FF
-    data[3] = 0xFF
-    return _encode_command(data, key, override_key=True)
+    is_product_mode = mode in (StatMode.PRODUCT_COUNTERS, StatMode.DAILY_COUNTERS)
+    selection = b"\xff\xff" if is_product_mode else b"\x01\x00"
+    return _encode_command(bytearray(b"\x00" + int(mode).to_bytes(2, "big") + selection), key, override_key=False)
 
 
 # ---------------------------------------------------------------------------
