@@ -20,7 +20,7 @@ from py_jura._connection import _JuraConnection
 from py_jura.encoder import encdec
 from py_jura.exceptions import MachineBlockedError, MachineDisconnectedError, UnsupportedProductError
 from py_jura.machines import ARTICLE_NAMES
-from py_jura.models import BrewProgress, MachineInfo, MachineStats, MachineStatus, MaintenanceStats
+from py_jura.models import AdvertisementInfo, BrewProgress, MachineInfo, MachineStats, MachineStatus, MaintenanceStats
 from py_jura.products import Product, ProductDefinition, Temperature
 from py_jura.protocol import (
     ABOUT_MACHINE_UUID,
@@ -44,6 +44,11 @@ from py_jura.protocol import (
 
 _LOGGER = logging.getLogger(__name__)
 
+_STATS_DONE = 0x0E
+_STATS_POLL_INTERVAL = 0.5  # seconds; a full product request takes 10 to 20 s on an E8
+_STATS_MAX_POLLS = 60
+_NO_PERCENTAGE = 0xFF
+
 
 def _get_stat_val(data: bytes, offset: int, bytes_per_val: int) -> int:
     """Read a big-endian integer from `data` at `offset * bytes_per_val`."""
@@ -64,6 +69,11 @@ class JuraMachine(_JuraConnection):
         or a UUID string on macOS).
     max_retries:
         Number of reconnection attempts before raising MachineDisconnectedError.
+    pin:
+        Smart Connect PIN (1 to 4 digits), if one is set on the machine.
+    article_number:
+        Article number from an earlier scan. Allows connecting when the current
+        advertisement has no manufacturer data, e.g. from a passive scanner.
     """
 
     async def __aenter__(self) -> JuraMachine:
@@ -74,16 +84,20 @@ class JuraMachine(_JuraConnection):
     def from_ble_device(
         cls,
         ble_device: BLEDevice,
-        adv_data: AdvertisementData,
+        adv_data: AdvertisementData | None,
         max_retries: int = 3,
+        *,
+        pin: str | None = None,
+        article_number: int | None = None,
     ) -> JuraMachine:
         """
         Create a JuraMachine from a BLEDevice and AdvertisementData.
 
         Use this in Home Assistant integrations where the Bluetooth subsystem
         provides the device and advertisement data — skips the internal BLE scan.
+        `adv_data` may be None or lack manufacturer data if `article_number` is given.
         """
-        machine = cls(ble_device.address, max_retries)
+        machine = cls(ble_device.address, max_retries, pin=pin, article_number=article_number)
         machine._ble_device = ble_device
         machine._preset_adv = adv_data
         return machine
@@ -111,8 +125,13 @@ class JuraMachine(_JuraConnection):
         return self._address
 
     @property
+    def advertisement(self) -> AdvertisementInfo | None:
+        """Identity data from the advertisement, or None if it was not received."""
+        return self._advertisement
+
+    @property
     def article_number(self) -> int:
-        """Article number parsed from the BLE advertisement. Identifies the exact machine variant."""
+        """Article number of the machine. Identifies the exact machine variant."""
         if self._article_number is None:
             raise MachineDisconnectedError("Not connected.")
         return self._article_number
@@ -295,39 +314,26 @@ class JuraMachine(_JuraConnection):
     # Statistics
     # ------------------------------------------------------------------
 
-    async def _poll_stats_ready(self, client: BleakClient) -> None:
-        """Poll STATISTICS_COMMAND_UUID until the machine signals it has processed the command.
-
-        The machine clears the ready signal (decoded[0] != key) while processing,
-        then sets it again (decoded[0] == key) when the data is ready to read.
-        Waiting for the cleared state first ensures we don't read stale data from
-        a previous command.
+    async def _poll_stats_ready(self, client: BleakClient, mode: StatMode) -> None:
         """
-        # Phase 1: wait for not-ready (machine starts processing new command)
-        for _ in range(20):
-            await asyncio.sleep(0.1)
-            raw = bytes(await client.read_gatt_char(STATISTICS_COMMAND_UUID))
-            if encdec(raw, self._key)[0] != self._key:
-                break
+        Poll STATISTICS_COMMAND_UUID until the machine has completely filled the data buffer.
 
-        # Phase 2: wait for ready (machine finished, data available)
-        for _ in range(40):
-            await asyncio.sleep(0.25)
-            raw = bytes(await client.read_gatt_char(STATISTICS_COMMAND_UUID))
-            if encdec(raw, self._key)[0] == self._key:
+        While it is working, the characteristic echoes the request (byte[0] == key) and the
+        data is only partly filled. When done, byte[0] is 0x0E and byte[1] the requested mode.
+        Checking the mode avoids accepting the status of an earlier request.
+        """
+        for _ in range(_STATS_MAX_POLLS):
+            await asyncio.sleep(_STATS_POLL_INTERVAL)
+            status = encdec(bytes(await client.read_gatt_char(STATISTICS_COMMAND_UUID)), self._key)
+            if status[0] == _STATS_DONE and status[1] == mode:
                 return
-        raise MachineDisconnectedError("Machine did not respond to statistics request within 10 seconds.")
+        raise MachineDisconnectedError("Machine did not finish the statistics request in time.")
 
     async def _get_product_counter_stats(self, mode: StatMode) -> MachineStats:
         """Send a product-counter stats request and return parsed MachineStats."""
         client, machine_def = self._require_connected()
 
-        cmd = build_stats_command(self._key, mode)
-        await client.write_gatt_char(STATISTICS_COMMAND_UUID, cmd, response=True)
-        await self._poll_stats_ready(client)
-
-        raw_data = bytes(await client.read_gatt_char(STATISTICS_DATA_UUID))
-        data = encdec(raw_data, self._key)
+        data = await self._fetch_stat_block(client, mode)
 
         total_count = _get_stat_val(data, offset=0, bytes_per_val=3)
 
@@ -345,14 +351,19 @@ class JuraMachine(_JuraConnection):
         return await self._get_product_counter_stats(StatMode.PRODUCT_COUNTERS)
 
     async def get_daily_stats(self) -> MachineStats:
-        """Read today's brew counts from the machine."""
+        """
+        Read today's brew counts from the machine.
+
+        Not every machine supports this: an E8 (EF533) answers with its lifetime counts,
+        which cannot be told apart from daily counts.
+        """
         return await self._get_product_counter_stats(StatMode.DAILY_COUNTERS)
 
     async def _fetch_stat_block(self, client: BleakClient, mode: StatMode) -> bytes:
         """Send a statistics request and return the decoded data payload."""
         cmd = build_stats_command(self._key, mode)
         await client.write_gatt_char(STATISTICS_COMMAND_UUID, cmd, response=True)
-        await self._poll_stats_ready(client)
+        await self._poll_stats_ready(client, mode)
         return encdec(bytes(await client.read_gatt_char(STATISTICS_DATA_UUID)), self._key)
 
     async def get_maintenance(self) -> MaintenanceStats:
@@ -363,7 +374,8 @@ class JuraMachine(_JuraConnection):
           - MAINTENANCE_COUNTER (mode=4): 2 bytes/slot, big-endian
           - MAINTENANCE_PERCENT (mode=8): 1 byte/slot
 
-        Returns a MaintenanceStats keyed by the machine's maintenance type names.
+        Returns a MaintenanceStats keyed by the machine's maintenance type names. Percentages
+        the machine does not report (0xFF) are omitted.
         """
         client, machine_def = self._require_connected()
 
@@ -375,8 +387,9 @@ class JuraMachine(_JuraConnection):
 
         percent_data = await self._fetch_stat_block(client, StatMode.MAINTENANCE_PERCENT)
         percentages = {
-            name: _get_stat_val(percent_data, offset=i, bytes_per_val=1)
+            name: percent
             for i, name in enumerate(machine_def.maintenance_percent_types)
+            if (percent := _get_stat_val(percent_data, offset=i, bytes_per_val=1)) != _NO_PERCENTAGE
         }
 
         return MaintenanceStats(counters=counters, percentages=percentages)

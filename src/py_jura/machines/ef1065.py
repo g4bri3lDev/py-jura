@@ -16,6 +16,7 @@ ARTICLE_NUMBERS: tuple[int, ...] = (
     15527,
     15558,
     15633,
+    15874,
 )
 
 ARTICLE_NAMES: dict[int, str] = {
@@ -24,6 +25,7 @@ ARTICLE_NAMES: dict[int, str] = {
     15527: "GIGA 10 (NAA)",
     15558: "GIGA 10 (INTA)",
     15633: "GIGA 10 (KRA)",
+    15874: "GIGA 10 (NAA)",
 }
 
 # ---------------------------------------------------------------------------

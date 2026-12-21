@@ -12,15 +12,19 @@ import logging
 from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
+from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection
 
-from py_jura.exceptions import MachineDisconnectedError, MachineNotFoundError
+from py_jura.exceptions import InvalidPinError, MachineDisconnectedError, MachineNotFoundError
 from py_jura.machines import MACHINES, MachineDefinition
+from py_jura.models import AdvertisementInfo
 from py_jura.protocol import (
-    JURA_MANUFACTURER_ID,
+    DEFAULT_KEY,
     P_MODE_UUID,
     build_disconnect_command,
     build_heartbeat_command,
+    build_pin_command,
+    parse_manufacturer_data,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,11 +39,24 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
     All states are stored on `self` and shared with the JuraMachine subclass.
     """
 
-    def __init__(self, address: str, max_retries: int = 3) -> None:
+    def __init__(
+        self,
+        address: str,
+        max_retries: int = 3,
+        *,
+        pin: str | None = None,
+        article_number: int | None = None,
+    ) -> None:
+        if pin is not None:
+            build_pin_command(DEFAULT_KEY, pin)  # raises ValueError if malformed
         self._address = address
         self._max_retries = max_retries
 
-        self._key: int = 0
+        self._pin = pin
+        self._known_article_number = article_number
+        self._advertisement: AdvertisementInfo | None = None
+
+        self._key: int = DEFAULT_KEY
         self._article_number: int | None = None
         self._machine_def: MachineDefinition | None = None
         self._client: BleakClient | None = None
@@ -67,15 +84,15 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
 
     async def _connect(self) -> None:
         """Scan for the device, parse advertisement, establish BLE connection."""
-        if self._ble_device is not None and self._preset_adv is not None:
+        adv: AdvertisementData | None
+        if self._ble_device is not None:
             device, adv = self._ble_device, self._preset_adv
         else:
             _LOGGER.debug("Scanning for JURA machine at %s", self._address)
             device, adv = await self._scan()
             self._ble_device = device
 
-        self._key, article_number = self._parse_advertisement(adv)
-        self._article_number = article_number
+        article_number = self._identify(adv)
 
         machine_def = MACHINES.get(article_number)
         if machine_def is None:
@@ -91,16 +108,50 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
             self._key,
         )
 
-        self._client = await establish_connection(
+        self._client = await self._open_client(device)
+        _LOGGER.debug("Connected to %s", self._address)
+
+        self._stop_heartbeat.clear()
+        self._heartbeat_task = asyncio.create_task(self._heartbeat_run())
+
+    def _identify(self, adv: AdvertisementData | None) -> int:
+        """
+        Set key and article number, preferring advertised values over the known article number.
+
+        Returns the article number.
+        """
+        info = parse_manufacturer_data(adv.manufacturer_data) if adv is not None else None
+        self._advertisement = info
+        if info is not None:
+            if info.pin_required and self._pin is None:
+                raise InvalidPinError(f"The machine at {self._address} requires a PIN.")
+            self._key, self._article_number = info.key, info.article_number
+            return info.article_number
+
+        if self._known_article_number is None:
+            raise MachineNotFoundError(
+                "JURA manufacturer data missing or too short - could not identify the machine. "
+                "It is only sent to active scanners; pass article_number to connect without it."
+            )
+        self._key, self._article_number = DEFAULT_KEY, self._known_article_number
+        return self._known_article_number
+
+    async def _open_client(self, device: BLEDevice) -> BleakClient:
+        """Establish the BLE connection and authorize with the PIN, if one is set."""
+        client = await establish_connection(
             BleakClient,
             device,
             device.name or self._address,
             disconnected_callback=self._on_disconnect,
         )
-        _LOGGER.debug("Connected to %s", self._address)
-
-        self._stop_heartbeat.clear()
-        self._heartbeat_task = asyncio.create_task(self._heartbeat_run())
+        if self._pin is None:
+            return client
+        try:
+            await client.write_gatt_char(P_MODE_UUID, build_pin_command(self._key, self._pin), response=True)
+        except BleakError as exc:
+            await client.disconnect()
+            raise InvalidPinError(f"The machine at {self._address} rejected the PIN.") from exc
+        return client
 
     async def _disconnect(self) -> None:
         """Send a graceful disconnect command, stop heartbeat, close BLE."""
@@ -137,14 +188,24 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
     # ------------------------------------------------------------------
 
     async def _scan(self) -> tuple[BLEDevice, AdvertisementData]:
-        """Scan BLE and return (BLEDevice, AdvertisementData) for our address."""
+        """
+        Scan BLE and return (BLEDevice, AdvertisementData) for our address.
+
+        The first packets can lack the manufacturer data (it comes in the scan response),
+        so keep scanning for it unless the article number is already known.
+        """
         found: tuple[BLEDevice, AdvertisementData] | None = None
+        seen_without_data = False
         target = self._address.upper()
 
         def callback(device: BLEDevice, adv: AdvertisementData) -> None:
-            nonlocal found
-            if device.address.upper() == target:
+            nonlocal found, seen_without_data
+            if device.address.upper() != target:
+                return
+            if self._known_article_number is not None or parse_manufacturer_data(adv.manufacturer_data):
                 found = (device, adv)
+            else:
+                seen_without_data = True
 
         async with BleakScanner(detection_callback=callback):
             for _ in range(100):
@@ -152,6 +213,11 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
                     break
                 await asyncio.sleep(0.1)
 
+        if not found and seen_without_data:
+            raise MachineNotFoundError(
+                f"JURA machine at {self._address} was seen, but sent no manufacturer data. "
+                "An active scan is needed, or pass article_number to connect without it."
+            )
         if not found:
             raise MachineNotFoundError(f"JURA machine not found at {self._address} after 10 seconds of scanning.")
 
@@ -162,18 +228,11 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
         """
         Extract key and article number from BLE manufacturer data.
 
-        Format (JURA-specific, at least 6 bytes):
-          byte[0]: encryption key
-          bytes[1:4]: unknown
-          bytes[4:6]: article number, little-endian
-
         Returns (key, article_number).
         """
-        data = adv.manufacturer_data.get(JURA_MANUFACTURER_ID)
-        if data is not None and len(data) >= 6:
-            key = data[0]
-            article_number = int.from_bytes(data[4:6], byteorder="little")
-            return key, article_number
+        info = parse_manufacturer_data(adv.manufacturer_data)
+        if info is not None:
+            return info.key, info.article_number
 
         raise MachineNotFoundError(
             "JURA advertisement data missing or too short - could not extract encryption key and article number."
@@ -225,12 +284,7 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
             )
             await asyncio.sleep(delay)
             try:
-                self._client = await establish_connection(
-                    BleakClient,
-                    self._ble_device,
-                    self._ble_device.name or self._address,
-                    disconnected_callback=self._on_disconnect,
-                )
+                self._client = await self._open_client(self._ble_device)
                 _LOGGER.info("Reconnected to %s", self._address)
                 return
             except Exception as exc:

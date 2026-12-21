@@ -10,7 +10,7 @@ from py_jura.products import Product, Temperature
 
 class TestMachinesRegistry:
     def test_registry_size(self):
-        assert len(MACHINES) == 671
+        assert len(MACHINES) == 733
 
     def test_ef533_article_numbers_present(self):
         for art in EF533_ARTICLE_NUMBERS:
@@ -32,7 +32,22 @@ class TestMachinesRegistry:
         assert 99999 not in MACHINES
 
     def test_article_names_size(self):
-        assert len(ARTICLE_NAMES) == 671
+        assert len(ARTICLE_NAMES) == 733
+
+    def test_no_demo_or_test_entries(self):
+        assert not [n for n in ARTICLE_NAMES.values() if n.lower().startswith(("demo", "test"))]
+
+    def test_articles_relabelled_as_test_units_stay_supported(self):
+        assert ARTICLE_NAMES[15758] == "E8 (CND)"
+
+    def test_article_moved_to_v2_family(self):
+        assert MACHINES[15763].name == "EF1100V2"
+
+    def test_new_family_has_products_and_alerts(self):
+        article = next(a for a, m in MACHINES.items() if m.name == "EF1171")
+        assert ARTICLE_NAMES[article].startswith("A8")
+        assert Product.ESPRESSO in MACHINES[article].products
+        assert MACHINES[article].alerts[1].key == "fill_water"
 
     def test_article_names_e8(self):
         assert ARTICLE_NAMES[15084] == "E8"
