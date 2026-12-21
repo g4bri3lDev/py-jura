@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,7 +12,7 @@ from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakError
 
 from py_jura.encoder import encdec
-from py_jura.exceptions import InvalidPinError, MachineNotFoundError
+from py_jura.exceptions import InvalidPinError, MachineDisconnectedError, MachineNotFoundError
 from py_jura.machine import JuraMachine
 from py_jura.protocol import (
     DEFAULT_KEY,
@@ -166,6 +167,28 @@ class TestConnect:
         adv = _adv({JURA_PIN_MANUFACTURER_ID: _E8_DATA})
         with pytest.raises(InvalidPinError):
             async with JuraMachine.from_ble_device(_device(), adv, pin="9999"):
+                pass
+        client.disconnect.assert_awaited()
+
+    async def test_link_dropped_during_pin_is_not_a_rejected_pin(self, client):
+        async def drop(*_args, **_kwargs):
+            client.is_connected = False
+            raise BleakError("disconnected")
+
+        client.write_gatt_char.side_effect = drop
+        adv = _adv({JURA_PIN_MANUFACTURER_ID: _E8_DATA})
+        with pytest.raises(MachineDisconnectedError):
+            async with JuraMachine.from_ble_device(_device(), adv, pin="1234"):
+                pass
+
+    async def test_timeout_during_pin_closes_the_connection(self, client):
+        async def hang(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        client.write_gatt_char.side_effect = hang
+        adv = _adv({JURA_PIN_MANUFACTURER_ID: _E8_DATA})
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.01), JuraMachine.from_ble_device(_device(), adv, pin="1234"):
                 pass
         client.disconnect.assert_awaited()
 
