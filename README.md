@@ -44,19 +44,34 @@ asyncio.run(main())
 
 `JuraMachine` is an async context manager. On entry it scans for the device, reads the BLE advertisement to identify the machine model and extract the encryption key, then connects and starts a background heartbeat. On exit it sends a graceful disconnect.
 
+### PIN and passive scanners
+
+```python
+# A PIN is set on the Smart Connect dongle
+JuraMachine("AA:BB:CC:DD:EE:FF", pin="1234")
+
+# Connect without the manufacturer data, using the article number from an earlier scan
+JuraMachine("AA:BB:CC:DD:EE:FF", article_number=15084)
+```
+
+The machine model and key arrive in the BLE scan response, which passive scanners never see. Store `machine.article_number` after the first connection to connect without it later. A missing or rejected PIN raises `InvalidPinError`. PIN support follows the J.O.E. app but is untested on hardware.
+
+`machine.advertisement` (or `parse_manufacturer_data()` for use without connecting) returns the dongle firmware, machine and serial numbers and production dates. Advertisements contain no alerts or counters. On the tested E8 they stop when the machine is switched off, so they can be used to detect whether it is on.
+
 ## Supported machines
 
 | Series       | Models                                    |
 |--------------|-------------------------------------------|
-| E-line       | E4, E6, E7, E8                            |
-| S-line       | S8                                        |
+| E-line       | E4, E6, E7, E8, E10                       |
+| A-line       | A8                                        |
+| S-line       | S8, S10                                   |
 | Z-line       | Z6, Z8, Z10                               |
 | J-line       | J6, J8, J10, J8 twin, J10 twin            |
-| X-line       | X4, X6, X8, X10, X4c, X8c, X10c           |
+| X-line       | X4, X6, X8, X10, X4c, X8c, X10c, XP10     |
 | W-line       | W4, W8                                    |
 | C-line       | C3, C8, C9                                |
 | ENA          | ENA 4, ENA 5, ENA 8                       |
-| GIGA         | GIGA 5, GIGA 6, GIGA X3/X7/X8/X9/X10, W10 |
+| GIGA         | GIGA 5/6/10, X3/X7/X8/X9/X10/X12c, W10    |
 | Professional | GIGA X3/X7/X8/X9 Professional, W3         |
 | D-line       | D4, D6                                    |
 | WE-line      | WE6, WE8                                  |
