@@ -149,8 +149,15 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
         try:
             await client.write_gatt_char(P_MODE_UUID, build_pin_command(self._key, self._pin), response=True)
         except BleakError as exc:
+            rejected = client.is_connected
             await client.disconnect()
-            raise InvalidPinError(f"The machine at {self._address} rejected the PIN.") from exc
+            if rejected:
+                raise InvalidPinError(f"The machine at {self._address} rejected the PIN.") from exc
+            raise MachineDisconnectedError(f"Lost {self._address} while sending the PIN.") from exc
+        except BaseException:
+            # A timeout or cancellation: nobody else knows this client yet
+            await client.disconnect()
+            raise
         return client
 
     async def _disconnect(self) -> None:
