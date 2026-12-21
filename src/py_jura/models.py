@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 
 from py_jura.products import Product
 
@@ -44,6 +45,32 @@ class MachineStats:
 
     total_count: int
     product_counts: dict[Product, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AdvertisementInfo:  # pylint: disable=too-many-instance-attributes
+    """
+    Identity data from the machine's BLE manufacturer data.
+
+    This data arrives in the scan response, so it is only visible to active scanners.
+    It holds no alerts, brew progress or counters. Fields after `pin_required` are
+    None when the advertisement is too short to contain them.
+
+    `feature_flags` is the raw flag byte: its bit meanings differ between versions of
+    the JURA app, and it stayed at 0 on the tested E8.
+    """
+
+    key: int
+    article_number: int
+    pin_required: bool
+    bluefrog_version: str
+    bootloader_version: int
+    machine_number: int | None = None
+    serial_number: int | None = None
+    production_date: date | None = None
+    secondary_production_date: date | None = None
+    tablet_protocol_level: int | None = None
+    feature_flags: int | None = None
 
 
 @dataclass(frozen=True)

@@ -29,5 +29,9 @@ class MachineBlockedError(JuraError):
         super().__init__(f"Machine blocked by: {names}")
 
 
+class InvalidPinError(JuraError):
+    """Raised when the machine needs a PIN and none was given, or it rejected the PIN."""
+
+
 class UnsupportedProductError(JuraError):
     """Raised when the requested product is not supported by this machine."""

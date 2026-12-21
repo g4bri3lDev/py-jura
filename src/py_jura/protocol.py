@@ -7,9 +7,13 @@ Reference: Jutta-Proto/protocol-bt-cpp - CoffeeMaker.cpp
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import date
 from enum import IntEnum
 
 from py_jura.encoder import encdec
+from py_jura.models import AdvertisementInfo
 from py_jura.products import ProductDefinition, Temperature
 
 
@@ -27,6 +31,10 @@ class StatMode(IntEnum):
 # ---------------------------------------------------------------------------
 
 JURA_MANUFACTURER_ID = 0x00AB
+JURA_PIN_MANUFACTURER_ID = 0x00AC  # advertised instead of 0x00AB when a PIN is set
+
+# Smart Connect dongles use a fixed key: J.O.E. 5 hardcodes it instead of reading the advertisement.
+DEFAULT_KEY = 0x2A
 
 SERVICE_UUID = "5a401523-ab2e-2548-c435-08c300000710"
 
@@ -52,6 +60,7 @@ UART_TX_UUID = "5a401625-ab2e-2548-c435-08c300000710"
 _HEARTBEAT_PAYLOAD = bytes([0x00, 0x7F, 0x80])
 _DISCONNECT_PAYLOAD = bytes([0x00, 0x7F, 0x81])
 _SHUTDOWN_PAYLOAD = bytes([0x00, 0x46, 0x02])
+_PIN_PREFIX = bytes([0x00, 0x7F, 0x82])
 
 # ---------------------------------------------------------------------------
 # Command builders
@@ -129,6 +138,18 @@ def build_shutdown_command(key: int) -> bytes:
     return _encode_command(bytearray(_SHUTDOWN_PAYLOAD), key, override_key=False)
 
 
+def build_pin_command(key: int, pin: str) -> bytes:
+    """
+    Build the PIN authorization command for P_MODE characteristic.
+
+    The PIN (1 to 4 decimal digits) is sent as a big-endian 16-bit number.
+    Raises ValueError if the PIN is malformed.
+    """
+    if not (pin.isascii() and pin.isdigit() and len(pin) <= 4):
+        raise ValueError("PIN must consist of 1 to 4 decimal digits.")
+    return _encode_command(bytearray(_PIN_PREFIX + int(pin).to_bytes(2, "big")), key, override_key=False)
+
+
 def build_cancel_brew_command(key: int) -> bytes:
     """Build the brew cancellation command for UPDATE_PRODUCT characteristic."""
     return _encode_command(bytearray([0x00, 0xFF]), key, override_key=False)
@@ -160,6 +181,64 @@ def build_stats_command(key: int, mode: StatMode) -> bytes:
     data[2] = int(mode) & 0x00FF
     data[3] = 0xFF
     return _encode_command(data, key, override_key=True)
+
+
+# ---------------------------------------------------------------------------
+# Advertisement parsing
+# ---------------------------------------------------------------------------
+
+
+def _parse_date(value: int) -> date | None:
+    """Decode a packed date: 7 bits year since 1990, 4 bits month, 5 bits day."""
+    try:
+        return date((value >> 9) + 1990, (value >> 5) & 0x0F, value & 0x1F)
+    except ValueError:
+        return None
+
+
+def parse_manufacturer_data(manufacturer_data: Mapping[int, bytes]) -> AdvertisementInfo | None:
+    """
+    Parse the JURA entry of a BLE advertisement's manufacturer data.
+
+    Layout (multi-byte values are little-endian):
+      byte[0]       encryption key
+      bytes[1:3]    BlueFrog major, minor version
+      byte[3]       bootloader version
+      bytes[4:6]    article number
+      bytes[6:8]    machine number
+      bytes[8:10]   serial number
+      bytes[10:14]  two packed production dates
+      byte[14]      tablet protocol level
+      byte[15]      feature flags
+
+    Returns None if there is no JURA entry or it is too short to identify the machine.
+    """
+    pin_required = JURA_MANUFACTURER_ID not in manufacturer_data
+    data = manufacturer_data.get(JURA_PIN_MANUFACTURER_ID if pin_required else JURA_MANUFACTURER_ID)
+    if data is None or len(data) < 6:
+        return None
+
+    def u16(offset: int) -> int:
+        return int.from_bytes(data[offset : offset + 2], byteorder="little")
+
+    info = AdvertisementInfo(
+        key=data[0],
+        article_number=u16(4),
+        pin_required=pin_required,
+        bluefrog_version=f"{data[1]}.{data[2]}",
+        bootloader_version=data[3],
+    )
+    if len(data) < 16:
+        return info
+    return replace(
+        info,
+        machine_number=u16(6),
+        serial_number=u16(8),
+        production_date=_parse_date(u16(10)),
+        secondary_production_date=_parse_date(u16(12)),
+        tablet_protocol_level=data[14],
+        feature_flags=data[15],
+    )
 
 
 # ---------------------------------------------------------------------------

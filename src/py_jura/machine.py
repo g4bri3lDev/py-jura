@@ -20,7 +20,7 @@ from py_jura._connection import _JuraConnection
 from py_jura.encoder import encdec
 from py_jura.exceptions import MachineBlockedError, MachineDisconnectedError, UnsupportedProductError
 from py_jura.machines import ARTICLE_NAMES
-from py_jura.models import BrewProgress, MachineInfo, MachineStats, MachineStatus, MaintenanceStats
+from py_jura.models import AdvertisementInfo, BrewProgress, MachineInfo, MachineStats, MachineStatus, MaintenanceStats
 from py_jura.products import Product, ProductDefinition, Temperature
 from py_jura.protocol import (
     ABOUT_MACHINE_UUID,
@@ -64,6 +64,11 @@ class JuraMachine(_JuraConnection):
         or a UUID string on macOS).
     max_retries:
         Number of reconnection attempts before raising MachineDisconnectedError.
+    pin:
+        Smart Connect PIN (1 to 4 digits), if one is set on the machine.
+    article_number:
+        Article number from an earlier scan. Allows connecting when the current
+        advertisement has no manufacturer data, e.g. from a passive scanner.
     """
 
     async def __aenter__(self) -> JuraMachine:
@@ -74,16 +79,20 @@ class JuraMachine(_JuraConnection):
     def from_ble_device(
         cls,
         ble_device: BLEDevice,
-        adv_data: AdvertisementData,
+        adv_data: AdvertisementData | None,
         max_retries: int = 3,
+        *,
+        pin: str | None = None,
+        article_number: int | None = None,
     ) -> JuraMachine:
         """
         Create a JuraMachine from a BLEDevice and AdvertisementData.
 
         Use this in Home Assistant integrations where the Bluetooth subsystem
         provides the device and advertisement data — skips the internal BLE scan.
+        `adv_data` may be None or lack manufacturer data if `article_number` is given.
         """
-        machine = cls(ble_device.address, max_retries)
+        machine = cls(ble_device.address, max_retries, pin=pin, article_number=article_number)
         machine._ble_device = ble_device
         machine._preset_adv = adv_data
         return machine
@@ -111,8 +120,13 @@ class JuraMachine(_JuraConnection):
         return self._address
 
     @property
+    def advertisement(self) -> AdvertisementInfo | None:
+        """Identity data from the advertisement, or None if it was not received."""
+        return self._advertisement
+
+    @property
     def article_number(self) -> int:
-        """Article number parsed from the BLE advertisement. Identifies the exact machine variant."""
+        """Article number of the machine. Identifies the exact machine variant."""
         if self._article_number is None:
             raise MachineDisconnectedError("Not connected.")
         return self._article_number
