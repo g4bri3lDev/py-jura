@@ -22,7 +22,7 @@ from py_jura.models import (
 from py_jura.products import Product, Temperature
 from py_jura.protocol import JURA_MANUFACTURER_ID, JURA_PIN_MANUFACTURER_ID, parse_manufacturer_data
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     "JuraMachine",

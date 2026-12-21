@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/g4bri3lDev/py-jura/compare/v0.3.0...v0.3.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* ship the py.typed marker ([73b60b8](https://github.com/g4bri3lDev/py-jura/commit/73b60b8d15eae0b820ebc58a2502557f0ee8c369))
+
 ## [0.3.0](https://github.com/g4bri3lDev/py-jura/compare/v0.2.1...v0.3.0) (2026-12-21)
 
 
