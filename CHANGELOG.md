@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.2](https://github.com/g4bri3lDev/py-jura/compare/v0.3.1...v0.3.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* allow the machine more time to initialize its protocol ([c769ab9](https://github.com/g4bri3lDev/py-jura/commit/c769ab9a305ab2349edc03371882f46a2c707f8c))
+* request statistics only once the machine is initialized ([099651d](https://github.com/g4bri3lDev/py-jura/commit/099651d5ab6d9746d8839a5acb60ac3701f5500a))
+* wait for a valid status after connecting ([d87402b](https://github.com/g4bri3lDev/py-jura/commit/d87402bce6799537055d1b8520760fd6d9265f43))
+
+
+### Documentation
+
+* maintenance percentages count what is used up ([82596c8](https://github.com/g4bri3lDev/py-jura/commit/82596c84429ae8222ceebe7fac507d0f015e57fd))
+
 ## [0.3.1](https://github.com/g4bri3lDev/py-jura/compare/v0.3.0...v0.3.1) (2026-12-21)
 
 
