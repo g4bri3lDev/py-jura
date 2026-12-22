@@ -2,7 +2,7 @@
 
 import pytest
 
-from py_jura.models import Alert, MachineStatus
+from py_jura.models import Alert, BrewProgress, MachineStatus
 
 
 class TestAlert:
@@ -43,3 +43,21 @@ class TestMachineStatus:
         status = MachineStatus(alerts=[])
         with pytest.raises(Exception):
             status.alerts = []  # type: ignore[misc]
+
+
+class TestProductPreparationStates:
+    """State codes from the J.O.E. app; only the plain coffee ones were known before."""
+
+    @pytest.mark.parametrize(
+        "state",
+        [0x21, 0x31, 0x32, 0x33, 0x34, 0x37, 0x38, 0x39, 0x3C, 0x3D, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46],
+    )
+    def test_preparing_a_drink_is_not_idle(self, state):
+        progress = BrewProgress(state=state, product_code=4)
+        assert progress.is_idle is False
+        assert progress.is_done is False
+        assert not progress.description.startswith("Unknown")
+
+    @pytest.mark.parametrize("state", [0x00, 0x2A])
+    def test_idle(self, state):
+        assert BrewProgress(state=state, product_code=0).is_idle is True

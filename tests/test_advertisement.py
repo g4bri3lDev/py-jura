@@ -196,6 +196,21 @@ class TestConnect:
         with pytest.raises(ValueError):
             JuraMachine(_ADDRESS, pin="abcd")
 
+    @pytest.mark.parametrize("hanging", ["goodbye", "disconnect"])
+    async def test_leaving_is_quick_when_the_machine_has_vanished(self, client, hanging):
+        async def hang(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        with (
+            patch("py_jura._connection._GOODBYE_TIMEOUT", 0.01),
+            patch("py_jura._connection._DISCONNECT_TIMEOUT", 0.01),
+        ):
+            async with asyncio.timeout(1):
+                async with JuraMachine.from_ble_device(_device(), None, article_number=15084) as machine:
+                    (client.write_gatt_char if hanging == "goodbye" else client.disconnect).side_effect = hang
+        client.disconnect.assert_awaited()
+        assert machine._disconnecting is False
+
     async def test_pin_is_sent_again_after_reconnect(self, client):
         adv = _adv({JURA_PIN_MANUFACTURER_ID: _E8_DATA})
         async with JuraMachine.from_ble_device(_device(), adv, pin="1234") as machine:

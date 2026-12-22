@@ -22,6 +22,8 @@ class MachineStatus:
     """Current status snapshot of the coffee machine."""
 
     alerts: list[Alert]
+    # False until the machine sets its "protocol initialized" bit; the alerts mean nothing before
+    initialized: bool = True
 
     @property
     def is_ready(self) -> bool:
@@ -94,9 +96,18 @@ class MaintenanceStats:
     percentages: dict[str, int]  # remaining capacity 0–100; 0 = service overdue, 100 = just serviced
 
 
-# State codes that indicate an active brewing or alert process.
+# State codes the machine reports while it prepares a drink, as listed in the J.O.E. app.
+_PREPARING_STATES: frozenset[int] = frozenset(
+    {
+        *(0x21, 0x39, 0x3C, 0x3D),  # heating up, coffee
+        *(0x31, 0x32, 0x33, 0x34, 0x37, 0x38),  # drinks with milk or milk foam
+        *(0x40, 0x41, 0x42, 0x43),  # hot water, steam
+        *(0x44, 0x45, 0x46),  # coffee together with bypass water, milk or milk foam
+    }
+)
+
 # Any other value (including 0x00 = true idle) is treated as idle.
-_BREW_ACTIVE_STATES: frozenset[int] = frozenset({0x0E, 0x21, 0x24, 0x25, 0x39, 0x3C, 0x3E})
+_BREW_ACTIVE_STATES: frozenset[int] = _PREPARING_STATES | {0x0E, 0x24, 0x25, 0x3E}
 
 
 @dataclass(frozen=True)
@@ -125,6 +136,8 @@ class BrewProgress:
             0x3C: "Brewing",
             0x3E: "Done",
         }
+        if self.state in _PREPARING_STATES and self.state not in labels:
+            return "Heating" if self.state == 0x21 else "Brewing"
         return labels.get(self.state, f"Unknown (0x{self.state:02X})")
 
     @property

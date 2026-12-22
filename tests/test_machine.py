@@ -322,10 +322,19 @@ class TestGetStatus:
 # ---------------------------------------------------------------------------
 
 
+def _ready_status(fill_water: bool = False) -> bytes:
+    """An encoded status of a machine that has initialized its protocol (bit 150)."""
+    raw = bytearray(20)
+    raw[19] = 0b0000_0010
+    if fill_water:
+        raw[1] = 0b0100_0000  # bit 1
+    return encdec(bytes(raw), _KEY)
+
+
 class TestBrew:
     async def test_brew_espresso_default(self):
         m = _make_machine()
-        m._client.read_gatt_char.return_value = encdec(bytes(20), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status()
         await m.brew(Product.ESPRESSO)
         m._client.write_gatt_char.assert_called_once()
 
@@ -342,9 +351,7 @@ class TestBrew:
     async def test_brew_blocked_machine_raises(self):
         m = _make_machine()
         # Encode fill_water alert (bit 1) as active
-        raw = bytearray(20)
-        raw[1] = 0b01000000  # bit 1
-        m._client.read_gatt_char.return_value = encdec(bytes(raw), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status(fill_water=True)
         with pytest.raises(MachineBlockedError) as exc_info:
             await m.brew(Product.ESPRESSO)
         assert any(a.key == "fill_water" for a in exc_info.value.alerts)
@@ -353,14 +360,14 @@ class TestBrew:
         from py_jura.protocol import START_PRODUCT_UUID
 
         m = _make_machine()
-        m._client.read_gatt_char.return_value = encdec(bytes(20), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status()
         await m.brew(Product.ESPRESSO)
         call_args = m._client.write_gatt_char.call_args
         assert call_args[0][0] == START_PRODUCT_UUID
 
     async def test_brew_command_is_18_bytes(self):
         m = _make_machine()
-        m._client.read_gatt_char.return_value = encdec(bytes(20), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status()
         await m.brew(Product.ESPRESSO)
         sent_data = m._client.write_gatt_char.call_args[0][1]
         assert len(sent_data) == 18

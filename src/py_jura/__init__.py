@@ -6,6 +6,7 @@ from py_jura.exceptions import (
     MachineBlockedError,
     MachineDisconnectedError,
     MachineNotFoundError,
+    MachineNotReadyError,
     UnsupportedProductError,
 )
 from py_jura.machine import JuraMachine
@@ -44,5 +45,6 @@ __all__ = [
     "MachineBlockedError",
     "MachineDisconnectedError",
     "MachineNotFoundError",
+    "MachineNotReadyError",
     "UnsupportedProductError",
 ]
