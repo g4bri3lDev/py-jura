@@ -18,7 +18,12 @@ from bleak.backends.scanner import AdvertisementData
 
 from py_jura._connection import _JuraConnection
 from py_jura.encoder import encdec
-from py_jura.exceptions import MachineBlockedError, MachineDisconnectedError, UnsupportedProductError
+from py_jura.exceptions import (
+    MachineBlockedError,
+    MachineDisconnectedError,
+    MachineNotReadyError,
+    UnsupportedProductError,
+)
 from py_jura.machines import ARTICLE_NAMES
 from py_jura.models import AdvertisementInfo, BrewProgress, MachineInfo, MachineStats, MachineStatus, MaintenanceStats
 from py_jura.products import Product, ProductDefinition, Temperature
@@ -48,6 +53,13 @@ _STATS_DONE = 0x0E
 _STATS_POLL_INTERVAL = 0.5  # seconds; a full product request takes 10 to 20 s on an E8
 _STATS_MAX_POLLS = 60
 _NO_PERCENTAGE = 0xFF
+
+# Set once the machine has initialized its protocol after a connection; the J.O.E. app does
+# not read or write before that. Over 76 connections to an E8 it took 8.5 s on average and
+# up to 10.5 s. The alerts themselves appear about 1.7 s earlier.
+_PROTOCOL_INITIALIZED_BIT = 150
+_STATUS_SETTLE_TIME = 20.0
+_STATUS_RETRY_INTERVAL = 0.5
 
 
 def _get_stat_val(data: bytes, offset: int, bytes_per_val: int) -> int:
@@ -151,12 +163,32 @@ class JuraMachine(_JuraConnection):
 
         The status is decoded with the machine's key and all active alert bits
         are looked up in the machine definition's alert table.
+
+        After connecting, the machine needs about 9 seconds to initialize its protocol
+        (bit 150) and reports no real alerts at first. A fresh connection is therefore
+        read again until it is done, for up to 20 seconds. If it is still not done, the
+        status is returned with initialized=False.
         """
         client, machine_def = self._require_connected()
-        data = await client.read_gatt_char(MACHINE_STATUS_UUID)
-        active_bits = parse_alert_bits(bytes(data), self._key)
+        loop = asyncio.get_running_loop()
+        while True:
+            data = await client.read_gatt_char(MACHINE_STATUS_UUID)
+            active_bits = parse_alert_bits(bytes(data), self._key)
+            _LOGGER.debug("Status %s, alert bits %s", encdec(bytes(data), self._key).hex(), active_bits)
+            initialized = _PROTOCOL_INITIALIZED_BIT in active_bits
+            connected_at = self._connected_at
+            if initialized or connected_at is None or loop.time() - connected_at >= _STATUS_SETTLE_TIME:
+                break
+            await asyncio.sleep(_STATUS_RETRY_INTERVAL)
         alerts = [a for bit in active_bits if (a := machine_def.alerts.get(bit)) is not None]
-        return MachineStatus(alerts=alerts)
+        return MachineStatus(alerts=alerts, initialized=initialized)
+
+    async def _get_initialized_status(self) -> MachineStatus:
+        """Return the status, or raise if the machine is not ready for requests yet."""
+        status = await self.get_status()
+        if not status.initialized:
+            raise MachineNotReadyError("The machine has not finished starting up its protocol.")
+        return status
 
     async def get_progress(self) -> BrewProgress:
         """
@@ -242,7 +274,7 @@ class JuraMachine(_JuraConnection):
 
         self._validate_brew_options(product_def, strength, water_ml, temperature, milk_ml, milk_break_ml)
 
-        status = await self.get_status()
+        status = await self._get_initialized_status()
         if not status.is_ready:
             blocking = [a for a in status.alerts if a.blocking]
             raise MachineBlockedError(blocking)
@@ -361,6 +393,7 @@ class JuraMachine(_JuraConnection):
 
     async def _fetch_stat_block(self, client: BleakClient, mode: StatMode) -> bytes:
         """Send a statistics request and return the decoded data payload."""
+        await self._get_initialized_status()
         cmd = build_stats_command(self._key, mode)
         await client.write_gatt_char(STATISTICS_COMMAND_UUID, cmd, response=True)
         await self._poll_stats_ready(client, mode)

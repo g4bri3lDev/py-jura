@@ -29,6 +29,10 @@ class MachineBlockedError(JuraError):
         super().__init__(f"Machine blocked by: {names}")
 
 
+class MachineNotReadyError(JuraError):
+    """Raised when the machine has not finished initializing its protocol after connecting."""
+
+
 class InvalidPinError(JuraError):
     """Raised when the machine needs a PIN and none was given, or it rejected the PIN."""
 

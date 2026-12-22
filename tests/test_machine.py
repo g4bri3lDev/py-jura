@@ -322,10 +322,19 @@ class TestGetStatus:
 # ---------------------------------------------------------------------------
 
 
+def _ready_status(fill_water: bool = False) -> bytes:
+    """An encoded status of a machine that has initialized its protocol (bit 150)."""
+    raw = bytearray(20)
+    raw[19] = 0b0000_0010
+    if fill_water:
+        raw[1] = 0b0100_0000  # bit 1
+    return encdec(bytes(raw), _KEY)
+
+
 class TestBrew:
     async def test_brew_espresso_default(self):
         m = _make_machine()
-        m._client.read_gatt_char.return_value = encdec(bytes(20), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status()
         await m.brew(Product.ESPRESSO)
         m._client.write_gatt_char.assert_called_once()
 
@@ -342,9 +351,7 @@ class TestBrew:
     async def test_brew_blocked_machine_raises(self):
         m = _make_machine()
         # Encode fill_water alert (bit 1) as active
-        raw = bytearray(20)
-        raw[1] = 0b01000000  # bit 1
-        m._client.read_gatt_char.return_value = encdec(bytes(raw), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status(fill_water=True)
         with pytest.raises(MachineBlockedError) as exc_info:
             await m.brew(Product.ESPRESSO)
         assert any(a.key == "fill_water" for a in exc_info.value.alerts)
@@ -353,14 +360,14 @@ class TestBrew:
         from py_jura.protocol import START_PRODUCT_UUID
 
         m = _make_machine()
-        m._client.read_gatt_char.return_value = encdec(bytes(20), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status()
         await m.brew(Product.ESPRESSO)
         call_args = m._client.write_gatt_char.call_args
         assert call_args[0][0] == START_PRODUCT_UUID
 
     async def test_brew_command_is_18_bytes(self):
         m = _make_machine()
-        m._client.read_gatt_char.return_value = encdec(bytes(20), _KEY)
+        m._client.read_gatt_char.return_value = _ready_status()
         await m.brew(Product.ESPRESSO)
         sent_data = m._client.write_gatt_char.call_args[0][1]
         assert len(sent_data) == 18
@@ -434,7 +441,7 @@ class TestGetStats:
         raw_data = _make_stat_data(total=500, per_product={0x02: 42})
         m._client.read_gatt_char.return_value = encdec(raw_data, _KEY)
 
-        with patch.object(m, "_poll_stats_ready"):
+        with patch.object(m, "_poll_stats_ready"), patch.object(m, "_get_initialized_status"):
             stats = await m.get_stats()
         assert isinstance(stats, MachineStats)
         assert stats.total_count == 500
@@ -442,8 +449,7 @@ class TestGetStats:
 
     async def test_raises_if_machine_never_ready(self):
         m = _make_machine()
-        not_ready = encdec(bytes([0x00] * 20), _KEY)
-        m._client.read_gatt_char.return_value = not_ready
+        m._client.read_gatt_char.return_value = _ready_status()  # never 0x0E, "done"
 
         with patch("py_jura.machine.asyncio.sleep"):
             with pytest.raises(MachineDisconnectedError):
@@ -454,7 +460,7 @@ class TestGetStats:
         raw_data = _make_stat_data(total=10, per_product={0x02: 5, 0x04: 0xFFFF})
         m._client.read_gatt_char.return_value = encdec(raw_data, _KEY)
 
-        with patch.object(m, "_poll_stats_ready"):
+        with patch.object(m, "_poll_stats_ready"), patch.object(m, "_get_initialized_status"):
             stats = await m.get_stats()
         assert Product.ESPRESSO in stats.product_counts
         assert Product.CAPPUCCINO not in stats.product_counts
@@ -466,7 +472,7 @@ class TestGetStats:
         raw_data = _make_stat_data(total=0, per_product={})
         m._client.read_gatt_char.return_value = encdec(raw_data, _KEY)
 
-        with patch.object(m, "_poll_stats_ready"):
+        with patch.object(m, "_poll_stats_ready"), patch.object(m, "_get_initialized_status"):
             await m.get_stats()
         write_call = m._client.write_gatt_char.call_args
         assert write_call[0][0] == STATISTICS_COMMAND_UUID
@@ -513,7 +519,7 @@ class TestGetDailyStats:
         raw_data = _make_stat_data(total=7, per_product={0x02: 3})
         m._client.read_gatt_char.return_value = encdec(raw_data, _KEY)
 
-        with patch.object(m, "_poll_stats_ready"):
+        with patch.object(m, "_poll_stats_ready"), patch.object(m, "_get_initialized_status"):
             stats = await m.get_daily_stats()
         assert isinstance(stats, MachineStats)
         assert stats.total_count == 7
@@ -527,7 +533,7 @@ class TestGetDailyStats:
         raw_data = _make_stat_data(total=0, per_product={})
         m._client.read_gatt_char.return_value = encdec(raw_data, _KEY)
 
-        with patch.object(m, "_poll_stats_ready"):
+        with patch.object(m, "_poll_stats_ready"), patch.object(m, "_get_initialized_status"):
             await m.get_daily_stats()
         write_call = m._client.write_gatt_char.call_args
         assert write_call[0][0] == STATISTICS_COMMAND_UUID
@@ -696,7 +702,7 @@ class TestGetMaintenance:
         percent_raw = self._make_percent_data([45, 80, 20])
         m._client.read_gatt_char.side_effect = [encdec(counter_raw, _KEY), encdec(percent_raw, _KEY)]
 
-        with patch.object(m, "_poll_stats_ready"):
+        with patch.object(m, "_poll_stats_ready"), patch.object(m, "_get_initialized_status"):
             stats = await m.get_maintenance()
         assert isinstance(stats, MaintenanceStats)
         assert stats.counters["cleaning"] == 10
@@ -714,7 +720,7 @@ class TestGetMaintenance:
         percent_raw = self._make_percent_data([0] * len(machine_def.maintenance_percent_types))
         m._client.read_gatt_char.side_effect = [encdec(counter_raw, _KEY), encdec(percent_raw, _KEY)]
 
-        with patch.object(m, "_poll_stats_ready"):
+        with patch.object(m, "_poll_stats_ready"), patch.object(m, "_get_initialized_status"):
             stats = await m.get_maintenance()
         assert set(stats.counters.keys()) == set(machine_def.maintenance_counter_types)
         assert set(stats.percentages.keys()) == set(machine_def.maintenance_percent_types)

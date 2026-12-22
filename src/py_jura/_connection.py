@@ -30,6 +30,11 @@ from py_jura.protocol import (
 _LOGGER = logging.getLogger(__name__)
 _HEARTBEAT_INTERVAL = 9  # seconds between heartbeat write to P_MODE
 
+# Seconds. Without these, leaving a machine that was switched off waits for the limits of
+# the Bluetooth stack, which can add up to more than a minute.
+_GOODBYE_TIMEOUT = 3
+_DISCONNECT_TIMEOUT = 10
+
 
 class _JuraConnection:  # pylint: disable=too-many-instance-attributes
     """
@@ -64,6 +69,7 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
         self._preset_adv: AdvertisementData | None = None
 
         self._heartbeat_task: asyncio.Task[None] | None = None
+        self._connected_at: float | None = None
         self._stop_heartbeat = asyncio.Event()
         self._disconnecting = False
 
@@ -109,6 +115,7 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
         )
 
         self._client = await self._open_client(device)
+        self._connected_at = asyncio.get_running_loop().time()
         _LOGGER.debug("Connected to %s", self._address)
 
         self._stop_heartbeat.clear()
@@ -150,13 +157,13 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
             await client.write_gatt_char(P_MODE_UUID, build_pin_command(self._key, self._pin), response=True)
         except BleakError as exc:
             rejected = client.is_connected
-            await client.disconnect()
+            await self._close(client)
             if rejected:
                 raise InvalidPinError(f"The machine at {self._address} rejected the PIN.") from exc
             raise MachineDisconnectedError(f"Lost {self._address} while sending the PIN.") from exc
         except BaseException:
             # A timeout or cancellation: nobody else knows this client yet
-            await client.disconnect()
+            await self._close(client)
             raise
         return client
 
@@ -175,14 +182,23 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
 
         if self._client and self._client.is_connected:
             try:
-                cmd = build_disconnect_command(self._key)
-                await self._client.write_gatt_char(P_MODE_UUID, cmd, response=False)
+                async with asyncio.timeout(_GOODBYE_TIMEOUT):
+                    cmd = build_disconnect_command(self._key)
+                    await self._client.write_gatt_char(P_MODE_UUID, cmd, response=False)
             except Exception:
                 pass  # best-effort; proceed with BLE disconnect regardless
-            await self._client.disconnect()
-            _LOGGER.debug("Disconnected from %s", self._address)
+            await self._close(self._client)
 
         self._disconnecting = False
+
+    async def _close(self, client: BleakClient) -> None:
+        """Close the BLE connection without waiting long for a machine that has vanished."""
+        try:
+            async with asyncio.timeout(_DISCONNECT_TIMEOUT):
+                await client.disconnect()
+            _LOGGER.debug("Disconnected from %s", self._address)
+        except (BleakError, TimeoutError) as exc:
+            _LOGGER.debug("Could not disconnect cleanly from %s: %r", self._address, exc)
 
     def _on_disconnect(self, _client: BleakClient) -> None:
         """Called by bleak on unexpected disconnection."""
@@ -292,6 +308,7 @@ class _JuraConnection:  # pylint: disable=too-many-instance-attributes
             await asyncio.sleep(delay)
             try:
                 self._client = await self._open_client(self._ble_device)
+                self._connected_at = asyncio.get_running_loop().time()
                 _LOGGER.info("Reconnected to %s", self._address)
                 return
             except Exception as exc:

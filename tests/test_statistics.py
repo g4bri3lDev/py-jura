@@ -16,7 +16,13 @@ from py_jura.exceptions import MachineDisconnectedError
 from py_jura.machine import JuraMachine
 from py_jura.machines import MACHINES
 from py_jura.products import Product
-from py_jura.protocol import STATISTICS_COMMAND_UUID, STATISTICS_DATA_UUID, StatMode, build_stats_command
+from py_jura.protocol import (
+    MACHINE_STATUS_UUID,
+    STATISTICS_COMMAND_UUID,
+    STATISTICS_DATA_UUID,
+    StatMode,
+    build_stats_command,
+)
 
 _KEY = 0x2A
 
@@ -47,6 +53,8 @@ class FakeMachine:
         self.reads_left = self.busy_reads
 
     async def read_gatt_char(self, uuid: str) -> bytes:
+        if uuid == MACHINE_STATUS_UUID:
+            return encdec(bytes([_KEY, *[0] * 18, 0x06]), _KEY)  # protocol initialized
         if uuid == STATISTICS_COMMAND_UUID:
             if self.reads_left > 0:
                 self.reads_left -= 1
