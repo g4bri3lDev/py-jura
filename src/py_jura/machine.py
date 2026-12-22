@@ -55,9 +55,10 @@ _STATS_MAX_POLLS = 60
 _NO_PERCENTAGE = 0xFF
 
 # Set once the machine has initialized its protocol after a connection; the J.O.E. app does
-# not read or write before that. Measured on an E8: not set up to 4.9 s, set from 6.4 s.
+# not read or write before that. Over 76 connections to an E8 it took 8.5 s on average and
+# up to 10.5 s. The alerts themselves appear about 1.7 s earlier.
 _PROTOCOL_INITIALIZED_BIT = 150
-_STATUS_SETTLE_TIME = 10.0
+_STATUS_SETTLE_TIME = 20.0
 _STATUS_RETRY_INTERVAL = 0.5
 
 
@@ -163,10 +164,10 @@ class JuraMachine(_JuraConnection):
         The status is decoded with the machine's key and all active alert bits
         are looked up in the machine definition's alert table.
 
-        For about 5 to 6.5 seconds after connecting, the machine has not finished
-        initializing its protocol (bit 150 not set) and reports no real alerts. A fresh
-        connection is therefore read again until it is, for up to 10 seconds. If it is
-        still not set, the status is returned with initialized=False.
+        After connecting, the machine needs about 9 seconds to initialize its protocol
+        (bit 150) and reports no real alerts at first. A fresh connection is therefore
+        read again until it is done, for up to 20 seconds. If it is still not done, the
+        status is returned with initialized=False.
         """
         client, machine_def = self._require_connected()
         loop = asyncio.get_running_loop()

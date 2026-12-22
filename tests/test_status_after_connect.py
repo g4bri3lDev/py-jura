@@ -78,7 +78,13 @@ async def test_gives_up_waiting_and_says_so(clock):
     status = await m.get_status()
     assert status.initialized is False
     assert status.alerts == []
-    assert clock.now - m._connected_at == pytest.approx(10, abs=0.6)
+    assert clock.now - m._connected_at == pytest.approx(20, abs=0.6)
+
+
+async def test_a_slow_machine_is_waited_for(clock):
+    # Over 76 connections to an E8, the bit took 8.5 s on average and up to 10.5 s
+    m = _machine(clock, [_EMPTY] * 25 + [_FILL_WATER], connected_ago=0.2)
+    assert (await m.get_status()).initialized is True
 
 
 async def test_no_wait_on_an_older_connection(clock):
