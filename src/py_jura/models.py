@@ -93,7 +93,7 @@ class MaintenanceStats:
     """
 
     counters: dict[str, int]  # number of times each maintenance was performed
-    percentages: dict[str, int]  # remaining capacity 0–100; 0 = service overdue, 100 = just serviced
+    percentages: dict[str, int]  # used up 0–100; 0 = just serviced, 100 = maintenance due
 
 
 # State codes the machine reports while it prepares a drink, as listed in the J.O.E. app.

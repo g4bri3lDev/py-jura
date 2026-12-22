@@ -215,13 +215,13 @@ Reads maintenance counters and wear percentages.
 ```python
 maint = await machine.get_maintenance()
 print(maint.counters["cleaning"])    # times performed
-print(maint.percentages.get("decalc"))  # remaining capacity 0–100, missing if not reported
+print(maint.percentages.get("decalc"))  # used up 0–100, missing if not reported
 ```
 
 | Field          | Description                                                                |
 |----------------|----------------------------------------------------------------------------|
 | `.counters`    | `dict[str, int]` - how many times each maintenance was performed           |
-| `.percentages` | `dict[str, int]` - remaining capacity 0–100 (0 = overdue, 100 = just done) |
+| `.percentages` | `dict[str, int]` - used up 0–100 (0 = just done, 100 = due)           |
 
 Keys: `"cleaning"`, `"decalc"`, `"filter_change"`, `"cappu_rinse"`, `"coffee_rinse"`, `"cappu_clean"` (model-dependent).
 
