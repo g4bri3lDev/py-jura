@@ -183,6 +183,13 @@ class JuraMachine(_JuraConnection):
         alerts = [a for bit in active_bits if (a := machine_def.alerts.get(bit)) is not None]
         return MachineStatus(alerts=alerts, initialized=initialized)
 
+    async def _get_initialized_status(self) -> MachineStatus:
+        """Return the status, or raise if the machine is not ready for requests yet."""
+        status = await self.get_status()
+        if not status.initialized:
+            raise MachineNotReadyError("The machine has not finished starting up its protocol.")
+        return status
+
     async def get_progress(self) -> BrewProgress:
         """
         Read the current brewing state from the PRODUCT_PROGRESS characteristic.
@@ -267,9 +274,7 @@ class JuraMachine(_JuraConnection):
 
         self._validate_brew_options(product_def, strength, water_ml, temperature, milk_ml, milk_break_ml)
 
-        status = await self.get_status()
-        if not status.initialized:
-            raise MachineNotReadyError("The machine has not finished starting up its protocol.")
+        status = await self._get_initialized_status()
         if not status.is_ready:
             blocking = [a for a in status.alerts if a.blocking]
             raise MachineBlockedError(blocking)
@@ -388,6 +393,7 @@ class JuraMachine(_JuraConnection):
 
     async def _fetch_stat_block(self, client: BleakClient, mode: StatMode) -> bytes:
         """Send a statistics request and return the decoded data payload."""
+        await self._get_initialized_status()
         cmd = build_stats_command(self._key, mode)
         await client.write_gatt_char(STATISTICS_COMMAND_UUID, cmd, response=True)
         await self._poll_stats_ready(client, mode)

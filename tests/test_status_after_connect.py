@@ -127,3 +127,22 @@ async def test_connecting_starts_the_clock(clock):
         m = JuraMachine.from_ble_device(BLEDevice("AA:BB:CC:DD:EE:FF", "TT214H", None), None, article_number=15084)
         async with m:
             assert m._connected_at == clock.now
+
+
+@pytest.mark.parametrize("read", ["get_stats", "get_daily_stats", "get_maintenance"])
+async def test_no_statistics_request_before_the_machine_is_initialized(clock, read):
+    m = _machine(clock, [_EMPTY], connected_ago=0.2)
+    with pytest.raises(MachineNotReadyError):
+        await getattr(m, read)()
+    m._client.write_gatt_char.assert_not_awaited()
+
+
+async def test_statistics_are_requested_once_the_machine_is_initialized(clock):
+    m = _machine(clock, [_EMPTY] * 11 + [_FILL_WATER], connected_ago=0.2)
+    reads_before_request: list[int] = []
+    m._client.write_gatt_char.side_effect = lambda *_args, **_kwargs: reads_before_request.append(
+        m._client.read_gatt_char.await_count
+    )
+    with patch.object(m, "_poll_stats_ready"):
+        await m.get_stats()
+    assert reads_before_request == [12]

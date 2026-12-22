@@ -204,7 +204,7 @@ print(stats.product_counts[Product.ESPRESSO])
 
 `get_daily_stats()` returns the same structure for today's counts only. Not every machine supports it: the tested E8 answers with its lifetime counts instead. To get daily counts there, compare two `get_stats()` results.
 
-A product request takes 10 to 20 seconds, because the machine fills in the counters step by step.
+A product request takes 10 to 20 seconds, because the machine fills in the counters step by step. On a fresh connection, it is only sent once the machine has initialized its protocol (about 9 seconds). If that takes longer than 20 seconds, `MachineNotReadyError` is raised.
 
 ---
 
